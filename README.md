@@ -22,6 +22,8 @@ python app.py
 
 Free hosting can sleep when idle. Browser-local data does not transfer automatically between Colab and Render origins. No database or credentials are required. The CSS is embedded in `app.py` to keep the Colab and Render implementations identical.
 
-## Validation status
+## Patch 4 release candidate
 
-Python syntax, notebook structure, Plotly figure serialization, selection/state transitions, example creation and two-CSV ZIP export were tested locally using measurements reconstructed from the original notebook chart outputs. Dash package installation and live browser interaction were unavailable in that environment. Verify live callbacks, chart resizing, storage hydration and layout in Colab before deployment.
+Public application: https://duck-duck-goose-chase.onrender.com/
+
+Patch 3 was deployed and tested in Chrome/Colab and Safari/Render. Patch 4 preserves partial figure updates, corrects native selection styling, relocates feedback, refines responsive action layouts and adds non-destructive restoration of missing examples. The Dash, Plotly, Pandas and Gunicorn versions are pinned to the versions reported in the successful Render build. Verify the release candidate in a browser after redeployment.

@@ -108,7 +108,7 @@ def empty_candidate():
 
 
 def initial_workspace():
-    return {"page": "dashboard", "candidate": empty_candidate(), "working": None, "point": None}
+    return {"page": "dashboard", "candidate": empty_candidate(), "working": None, "point": None, "selection_epoch": "initial"}
 
 
 def annotation_relevant(note, ids, windows=None):
@@ -292,7 +292,8 @@ def overlay_points(fig, chart, ids, color, symbol, size, notes_by_id=None, annot
     symbols = ["circle" if x == "SPACEDOS02A-F" else "diamond" for x in readings.instrument] if instrument_fill else symbol
     args = dict(mode="markers", showlegend=False, customdata=custom,
                 marker=dict(color=fill, symbol=symbols, size=size, line=dict(color=color, width=(.8 if color==selection_accent else 0) if instrument_fill else 1.4), opacity=1),
-                hovertext=[hover_text(i, (notes_by_id or {}).get(i)) for i in ids], hovertemplate="%{hovertext}<extra></extra>")
+                hovertext=[hover_text(i, (notes_by_id or {}).get(i)) for i in ids], hovertemplate="%{hovertext}<extra></extra>",
+                selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     if chart == "ground-track":
         fig.add_trace(go.Scattergeo(lon=readings.longitude, lat=readings.latitude, **args))
     elif chart == "dose-time":
@@ -309,7 +310,7 @@ def render_figure(chart, workspace, instruments):
     notes = active_notes(candidate) + active_notes(working)
     fig = go.Figure(BASE_FIGURES[chart])
     # Preserve view ranges when evidence or annotations change.
-    fig.update_layout(autosize=True, height=None, width=None, uirevision=chart, selectionrevision=hashlib.sha1(json.dumps([candidate_ids,evidence_ids]).encode()).hexdigest(),
+    fig.update_layout(autosize=True, height=None, width=None, uirevision=chart, selectionrevision=hashlib.sha1(json.dumps([candidate_ids,evidence_ids,workspace.get("selection_epoch", "initial")]).encode()).hexdigest(),
                       paper_bgcolor=panel_background, plot_bgcolor=panel_background, font=dict(color=candidate_accent),
                       showlegend=False, title=None, selections=[], margin=dict(l=55 if chart != "ground-track" else 0, r=12, t=12, b=45 if chart != "ground-track" else 0),
                       hoverlabel=dict(bgcolor="#292C2D", font=dict(color="#FFFFFF", size=12)))
@@ -325,6 +326,11 @@ def render_figure(chart, workspace, instruments):
         ids = [get_record_id(v) for v in trace.customdata]
         trace.hovertext = [hover_text(i) for i in ids]
         trace.hovertemplate = "%{hovertext}<extra></extra>"
+        # Native lasso opacity must not compete with the coordinated evidence overlay.
+        if trace.type in ("scatter", "scattergl", "scattergeo"):
+            trace.selectedpoints = None
+            trace.selected = dict(marker=dict(opacity=.75))
+            trace.unselected = dict(marker=dict(opacity=.75))
         if trace.type == "scatter" and trace.mode == "lines+markers":
             trace.line.dash = "solid" if trace.name == "SPACEDOS02A-F" else "dot"
         if trace.type == "scatter" and trace.mode == "markers":
@@ -395,6 +401,26 @@ input[type=text],textarea { width:100%; background:#202223; border:1px solid #59
 @media (max-width:799px) {
     .chart-grid { grid-template-rows:auto; }
 }
+/* Final release: page header, local feedback and predictable action layouts. */
+.app-header { flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:6px; }
+.nav { gap:48px; }
+.nav button { padding:6px 0; border:0; border-bottom:2px solid transparent; border-radius:0; }
+.nav button.active { border-bottom-color:var(--accent); }
+.details-panel { gap:6px; }
+.details-scroll > h4:first-child { margin-top:0; }
+.details-scroll > .section-line:first-child { display:none; }
+.section-line { margin:6px 0; }
+.chart-caption { font-size:13px; }
+button:disabled, button.primary:disabled, button.primary:disabled:hover { opacity:1; background:#292C2D; color:#777C7D; border-color:#3B3F3F; cursor:not-allowed; }
+.details-footer > button:only-child { flex:1; }
+.feedback { background:#33391D; color:var(--accent); border:1px solid #929C4C; border-radius:6px; padding:6px 12px; min-height:0; overflow-wrap:anywhere; }
+.feedback:empty { display:none; }
+.investigations-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px; }
+#investigations-view > .feedback { margin-bottom:12px; }
+.investigation-card { border-radius:var(--radius); }
+.investigation-actions { margin-top:auto; padding-top:12px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.investigation-actions > .primary { grid-column:1/-1; }
+.investigation-actions > button { width:100%; min-width:0; padding:6px; overflow-wrap:anywhere; }
 """
 
 # --------------------------- DASH PAGE LAYOUT ---------------------------
@@ -423,9 +449,10 @@ app.layout = html.Div([
     dcc.Store(id="dialog-state"),
     dcc.Interval(id="initialize-storage", interval=350, max_intervals=1),
     dcc.Download(id="export-download"),
-    html.Header([html.Div([html.H1("Duck, Duck, Goose Chase"), html.Div("Explore relationships in NASA RadLab radiation measurements.", className="muted")]),
+    html.Header([html.H1("Explore Relationships in NASA RadLab Radiation Measurements"),
                  html.Nav([action("Dashboard", "navigate", "dashboard", **{"aria-current":"page"}), action("Investigations", "navigate", "investigations")], className="nav")], className="app-header"),
-    html.Div(id="feedback", className="feedback", role="status", **{"aria-live":"polite"}),
+    # Keep one feedback source; route the visible message to the active workspace.
+    html.Div(id="feedback", style={"display":"none"}),
     html.Div([
         html.Div([
             html.Div([
@@ -434,13 +461,17 @@ app.layout = html.Div([
                 chart_card("geomagnetic", "Explore magnetic field strength (B) and L-shell (L). Select clusters to examine their corresponding time, location and radiation readings.")
             ], className="chart-grid"),
             html.Aside([html.Div([html.H3("Event Details"), action("Reset selection", "reset")], className="details-header"),
+                        html.Div(id="dashboard-feedback", className="feedback", role="status", **{"aria-live":"polite"}),
                         html.Div(id="selection-details", className="details-scroll"), html.Div(id="details-actions", className="details-footer")], className="details-panel")
         ], className="workspace"),
         html.Div([html.Span("INSTRUMENTS", className="muted"),
                   dcc.Checklist(id="instrument-filter", options=[{"label":html.Span([html.Span(className="legend-swatch", style={"backgroundColor":color}), name]),"value":name} for name,color in instrument_colors.items()], value=list(instrument_colors), inline=True, labelStyle={"marginRight":"12px"}),
                   html.Span([html.Span(className="legend-evidence"), "Investigation"]), html.Span([html.Span(className="legend-candidate"), "Candidate"]), html.Span([html.Span(className="legend-note"), "Annotation"])], className="legend")
     ], id="dashboard-view", className="desktop-view"),
-    html.Div([html.H2("Saved Investigations"), html.P("Investigations are stored in this browser. Export a ZIP to retain a portable copy.", className="muted"), html.Div(id="investigation-list", className="investigations-list")], id="investigations-view", style={"display":"none"}),
+    html.Div([html.Div([html.Div([html.H2("Saved Investigations"), html.P("Investigations are stored in this browser. Export a ZIP to retain a portable copy.", className="muted")]),
+                       action("Restore examples", "restore-examples", title="Recreate missing examples without changing existing investigations")], className="investigations-header"),
+              html.Div(id="investigations-feedback", className="feedback", role="status", **{"aria-live":"polite"}),
+              html.Div(id="investigation-list", className="investigations-list")], id="investigations-view", style={"display":"none"}),
     # Keep editor inputs mounted so the interaction callback always has their values.
     html.Div(html.Div([html.H3(id="dialog-title"), html.Div(id="dialog-message", className="muted"), html.Div(id="dialog-error", role="alert", style={"color":"#E6F676"}),
                        html.Div([html.Label("Investigation name", htmlFor="editor-name"), dcc.Input(id="editor-name", type="text", maxLength=160, placeholder="Give this investigation a name")], id="name-field"),
@@ -462,7 +493,11 @@ def stats_grid(children):
 def build_instrument_stats(rows):
     # Report sampled dose rates separately rather than combining instruments.
     result = []
-    for instrument, readings in rows.groupby("instrument"):
+    # Match the instrument order in the shared legend.
+    for instrument in instrument_colors:
+        readings = rows[rows.instrument == instrument]
+        if readings.empty:
+            continue
         rates = readings.absorbed_dose_rate
         result.extend([html.H4(f"{instrument} ({len(readings):,} readings)", style={"color":instrument_colors[instrument]}),
                        stats_grid([stat("Mean",f"{rates.mean():.2f} μGy/h"),stat("Median",f"{rates.median():.2f} μGy/h"),stat("Min",f"{rates.min():.2f} μGy/h"),stat("Max",f"{rates.max():.2f} μGy/h")])])
@@ -576,7 +611,7 @@ def build_investigation_list(saved):
                                   html.P(item.get("description") or "No description."),html.Div(f"{len(ids):,} measurements · {len(windows)} {'window' if len(windows)==1 else 'windows'} · {len(item.get('annotations',[]))} {'annotation' if len(item.get('annotations',[]))==1 else 'annotations'}",className="muted"),
                                   html.Div(time_label,className="muted"),html.Div("Modified: "+item.get("modified_at","")[:10],className="muted"),
                                   html.Div("Dataset or schema changed. Reopening and export are disabled." if not ok else "",className="muted"),
-                                  html.Div([action("Open in Dashboard", "open",key,primary=True,disabled=not ok),action("Edit", "rename",key),action("Export", "export",key,disabled=not ok),action("Delete", "delete",key)],className="actions")],className="investigation-card"))
+                                  html.Div([action("Open in Dashboard", "open",key,primary=True,disabled=not ok),action("Edit", "rename",key),action("Export", "export",key,disabled=not ok),action("Delete", "delete",key)],className="investigation-actions")],className="investigation-card"))
     return cards
 
 # --------------------------- EXPORT INVESTIGATIONS ---------------------------
@@ -614,11 +649,11 @@ def store_item(saved,item):
 
 
 def open_item(workspace,item):
-    workspace.update(page="dashboard",working=copy.deepcopy(item),candidate=empty_candidate(),point=None)
+    workspace.update(page="dashboard",working=copy.deepcopy(item),candidate=empty_candidate(),point=None,selection_epoch=new_id())
 
 
 def clear_workspace(workspace):
-    workspace.update(working=None,candidate=empty_candidate(),point=None,page="dashboard")
+    workspace.update(working=None,candidate=empty_candidate(),point=None,page="dashboard",selection_epoch=new_id())
 
 
 def has_draft(workspace,saved):
@@ -661,12 +696,16 @@ def capture_selection(init,time_selection,ground_selection,magnetic_selection,ti
         if triggered.endswith(".selectedData"):
             payload=dict(zip(chart_ids,[time_selection,ground_selection,magnetic_selection]))[source]
             candidate=selection_from_event(payload,source,instruments or [])
-            if not candidate or all_ids(candidate)==all_ids(w["candidate"]):
+            if not candidate:
+                return unchanged
+            # Repeating a brush should not leave behind native selection styling.
+            if all_ids(candidate)==all_ids(w["candidate"]):
                 return unchanged
             if w["candidate"]["annotations"]:
                 return no_update,saved_output,dialog("confirm-replace","Replace candidate selection?","Unsaved candidate annotations will be discarded.",candidate=candidate),"",no_update
             w["candidate"]=candidate
             w["point"]=None
+            w["selection_epoch"]=new_id()
             return w,saved_output,no_update,"Candidate selection updated.",no_update
         if triggered.endswith(".clickData"):
             payload=dict(zip(chart_ids,[time_click,ground_click,magnetic_click]))[source]
@@ -694,7 +733,7 @@ def capture_selection(init,time_selection,ground_selection,magnetic_selection,ti
     if command=="reset":
         if candidate["annotations"]:
             return no_update,saved_output,dialog("confirm-reset","Discard candidate selection?","Unsaved candidate annotations will be discarded."),"",no_update
-        w["candidate"]=empty_candidate();w["point"]=None
+        w["candidate"]=empty_candidate();w["point"]=None;w["selection_epoch"]=new_id()
         return w,saved_output,no_update,"Candidate selection cleared.",no_update
     if command=="clear-point":
         w["point"]=None
@@ -733,6 +772,12 @@ def capture_selection(init,time_selection,ground_selection,magnetic_selection,ti
         elif command=="close": clear_workspace(w)
         elif working and (item:=lookup(new_saved,working["id"])): open_item(w,item)
         return w,saved_output,no_update,"",no_update
+    if command=="restore-examples":
+        # Restore only missing example IDs; preserve all existing research work.
+        missing=[item for item in seed_investigations() if not lookup(new_saved,item["id"])]
+        if not missing:
+            return no_update,saved_output,no_update,"All three examples are already available.",no_update
+        return no_update,new_saved+missing,no_update,f"Restored {len(missing)} example investigation{'s' if len(missing)!=1 else ''}.",no_update
     if command=="rename":
         item=lookup(new_saved,key)
         if item:
@@ -828,8 +873,8 @@ def capture_selection(init,time_selection,ground_selection,magnetic_selection,ti
         n=make_note(text,editor["source"],editor["anchor_type"],anchor,ids,editor.get("existing"))
         collection["annotations"]=[a for a in collection["annotations"] if a["id"]!=n["id"]]+[n]
         return w,saved_output,None,"Annotation added to working evidence." if scope=="working" else "Annotation added to candidate selection.",no_update
-    if kind=="confirm-replace": w["candidate"]=editor["candidate"];w["point"]=None
-    elif kind=="confirm-reset": w["candidate"]=empty_candidate();w["point"]=None
+    if kind=="confirm-replace": w["candidate"]=editor["candidate"];w["point"]=None;w["selection_epoch"]=new_id()
+    elif kind=="confirm-reset": w["candidate"]=empty_candidate();w["point"]=None;w["selection_epoch"]=new_id()
     elif kind=="confirm-add" and working: merge_candidate(working,candidate);w["candidate"]=empty_candidate();w["point"]=None
     elif kind=="confirm-save" and working:
         item=snapshot(working);new_saved=store_item(new_saved,item);w["working"]=copy.deepcopy(item);saved_output=new_saved
@@ -850,7 +895,7 @@ def capture_selection(init,time_selection,ground_selection,magnetic_selection,ti
 # Only evidence, annotations and instrument visibility affect the scientific figures.
 def chart_render_key(workspace, instruments):
     candidate, working = workspace["candidate"], workspace.get("working")
-    state = [included_ids(candidate), included_ids(working), active_notes(candidate), active_notes(working), instruments]
+    state = [included_ids(candidate), included_ids(working), active_notes(candidate), active_notes(working), instruments, workspace.get("selection_epoch", "initial")]
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
@@ -876,7 +921,11 @@ def update_coordinated_views(workspace,instruments,last_key):
         for i in range(base_count):
             patch["data"][i]["visible"]=fig.data[i].visible
             patch["data"][i]["opacity"]=fig.data[i].opacity
-            if fig.data[i].type=="scatter": patch["data"][i]["selectedpoints"]=None
+            # Explicitly clear native selection and preserve the original instrument opacity.
+            if fig.data[i].type in ("scatter", "scattergl", "scattergeo"):
+                patch["data"][i]["selectedpoints"]=None
+                patch["data"][i]["selected"]=fig.data[i].selected.to_plotly_json()
+                patch["data"][i]["unselected"]=fig.data[i].unselected.to_plotly_json()
         # Replace only the temporary overlay traces and layout; keep original measurement arrays.
         for i in range(old_count-1,base_count-1,-1):
             del patch["data"][i]
@@ -908,10 +957,14 @@ def update_investigation_list(timestamp,saved,workspace,last_key):
 
 
 # View changes need no scientific redraw.
-@app.callback(Output("dashboard-view","style"),Output("investigations-view","style"),Input("workspace-state","data"))
-def update_page_visibility(workspace):
+@app.callback(Output("dashboard-view","style"),Output("investigations-view","style"),
+              Output("dashboard-feedback","children"),Output("investigations-feedback","children"),
+              Input("workspace-state","data"),Input("feedback","children"))
+def update_page_visibility(workspace,feedback):
     dashboard=(workspace or initial_workspace())["page"]=="dashboard"
-    return {} if dashboard else {"display":"none"},{"display":"none"} if dashboard else {}
+    message=feedback or ""
+    return ({} if dashboard else {"display":"none"}, {"display":"none"} if dashboard else {},
+            message if dashboard else "", "" if dashboard else message)
 
 # The editor renders separately so updating a chart cannot overwrite typed notes.
 @app.callback(Output("dialog-backdrop","style"),Output("dialog-title","children"),Output("dialog-message","children"),
