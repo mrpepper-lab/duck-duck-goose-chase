@@ -1,0 +1,4 @@
+dash>=3,<4
+plotly>=6,<7
+pandas>=2.2,<3
+gunicorn>=23,<24
